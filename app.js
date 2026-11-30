@@ -819,7 +819,16 @@ function daftarRekap(judul, rows, kolNilai) {
 }
 
 // daftar faktur MC-MF (klaim / benefit) beserta faktur asal dan Jasa QC-nya
-function daftarMC(awal, mcSah, mcSalah, semuaQC) {
+// faktur MC yang tidak dihitung: alasan per faktur
+const sahMCg = (m) => /^MC\d*[\s.\-]/i.test(m.no_faktur || "") && (!m.uang_masuk || /mflash\s*care/i.test(m.uang_masuk));
+const alasanMC = (m) => {
+  const a = [];
+  if (!/^MC\d*[\s.\-]/i.test(m.no_faktur || "")) a.push("Nomor faktur tidak berawalan MC");
+  if (m.uang_masuk && !/mflash\s*care/i.test(m.uang_masuk)) a.push(`Uang masuk "${m.uang_masuk}" (harus MFlash CARE)`);
+  if (!/^MC\d*-MF[\s.\-]/i.test(m.no_faktur || "")) a.push("Format nomor salah (harus MC-MF / MC1-MF, MC2-MF, …)");
+  return a;
+};
+function daftarMC(awal, mcSah, mcSalah, semuaQC, judul) {
   const asal = {};
   semuaQC.forEach((r) => { (asal[String(r.no_faktur).trim().toUpperCase()] ||= []).push(r); });
   const grup = (rows) => {
@@ -848,7 +857,7 @@ function daftarMC(awal, mcSah, mcSalah, semuaQC) {
       const qc = a ? `<span class="badge b-good">Ada</span> ${rp(a.harga_jasa_qc)}<small>${esc(a.cabang)} · ${tgl(a.tgl)}${a.nama_pelanggan ? " · " + esc(a.nama_pelanggan) : ""}</small>`
         : `<span style="color:#C62828;font-weight:700">Tidak ada</span><small style="color:#C62828">faktur asal tidak ditemukan / tidak memuat Jasa QC</small>`;
       return `<tr data-g="${ix}" style="${a ? "cursor:pointer" : ""}">
-        <td>${salahCab ? `<span style="color:#C62828;font-weight:700">${esc(m.cabang)}</span><small style="color:#C62828">klaim CARE Service wajib di cabang servis awal (${esc(a.cabang)})</small>` : esc(m.cabang)}</td><td><b>${esc(m.no_faktur)}</b>${m.uang_masuk ? `<small>uang masuk: ${esc(m.uang_masuk)}</small>` : ""}</td><td>${tgl(m.tgl)}</td><td>${jenis}</td>
+        <td>${salahCab ? `<span style="color:#C62828;font-weight:700">${esc(m.cabang)}</span><small style="color:#C62828">klaim CARE Service wajib di cabang servis awal (${esc(a.cabang)})</small>` : esc(m.cabang)}</td><td><b>${esc(m.no_faktur)}</b>${!sahMCg(m) ? alasanMC(m).map((x) => `<small style="color:#C62828;font-weight:600">⚠ ${esc(x)}</small>`).join("") : m.uang_masuk ? `<small>uang masuk: ${esc(m.uang_masuk)}</small>` : ""}</td><td>${tgl(m.tgl)}</td><td>${jenis}</td>
         <td>${g.map((b) => esc(b.nama)).join("<br>")}</td>
         <td class="num">${lebih ? `<span style="color:#C62828;font-weight:700" title="Nilai benefit harus di bawah Jasa QC">${rp(nilai)}</span><small style="color:#C62828">tidak di bawah Jasa QC</small>` : rp(nilai)}</td><td>${a ? `<b style="color:var(--brand)">${esc(m.ref_faktur)}</b>` : esc(m.ref_faktur || "–")}</td><td>${qc}</td></tr>`;
     }).join("")}</tbody></table></div>`;
@@ -859,7 +868,15 @@ function daftarMC(awal, mcSah, mcSalah, semuaQC) {
     salah: () => tabel(mcSalah, "Tidak ada faktur yang salah input."),
   };
   const label = { klaim: "Klaim", benefit: "Benefit", salah: `Tidak dihitung (${grup(mcSalah).length})` };
+  const barisTab = (t) => t === "klaim" ? mcSah.filter((m) => m.jenis === "KLAIM") : t === "benefit" ? mcSah.filter((m) => m.jenis !== "KLAIM") : mcSalah;
+  let tabAktif = awal;
+  const unduh = () => {
+    const nm = { klaim: "Klaim", benefit: "Benefit", salah: "Tidak_Dihitung" }[tabAktif];
+    unduhExcel(`MFlash_CARE_MC_${nm}.xlsx`, [{ nama: nm.replace("_", " "), kolom: ["CABANG", "NO FAKTUR MC", "TANGGAL", "JENIS", "KLAIM KE", "NAMA PRODUK", "QTY", "NILAI", "UANG MASUK", "ATAS FAKTUR", "CABANG FAKTUR ASAL", "JASA QC FAKTUR ASAL", "DIHITUNG", "ALASAN"],
+      baris: barisTab(tabAktif).map((m) => { const c = asal[String(m.ref_faktur || "").trim().toUpperCase()] || []; const a = c.find((r) => r.cabang === m.cabang) || c[0]; return [m.cabang, m.no_faktur, m.tgl, m.jenis === "KLAIM" ? "Klaim" : BENEFIT_LBL[m.jenis] || m.jenis, m.klaim_ke || "", m.nama, Number(m.qty || 0), Number(m.nilai || 0), m.uang_masuk || "(kosong)", m.ref_faktur, a ? a.cabang : "TIDAK DITEMUKAN", a ? Number(a.harga_jasa_qc || 0) : "", sahMCg(m) ? "Ya" : "Tidak", alasanMC(m).join("; ")]; }) }]);
+  };
   const pasang = (t) => {
+    tabAktif = t;
     $("#mBody").innerHTML = isi[t]();
     const G = grup(t === "klaim" ? mcSah.filter((m) => m.jenis === "KLAIM") : t === "benefit" ? mcSah.filter((m) => m.jenis !== "KLAIM") : mcSalah);
     $$("#mBody .mc-tbl tbody tr").forEach((tr) => (tr.onclick = async () => {
@@ -868,11 +885,12 @@ function daftarMC(awal, mcSah, mcSalah, semuaQC) {
       if (!ref) return;
       const { data } = await sb.from("mflash_care").select("*").ilike("no_faktur", ref);
       if (!data || !data.length) return;
-      detailCare(data.find((r) => r.cabang === m.cabang) || data[0], () => daftarMC(t, mcSah, mcSalah, semuaQC));
+      detailCare(data.find((r) => r.cabang === m.cabang) || data[0], () => daftarMC(t, mcSah, mcSalah, semuaQC, judul));
     }));
   };
-  modal("Faktur klaim & benefit MFlash CARE", `<div class="tabs" id="mTabs">${Object.keys(label).map((k) => `<button data-t="${k}" class="${k === awal ? "on" : ""}">${label[k]}</button>`).join("")}</div><div id="mBody" style="padding-top:14px"></div>`, (el) => {
+  modal(judul || "Faktur klaim & benefit MFlash CARE", `<div style="display:flex;align-items:flex-end;gap:10px"><div class="tabs" id="mTabs" style="flex:1">${Object.keys(label).map((k) => `<button data-t="${k}" class="${k === awal ? "on" : ""}">${label[k]}</button>`).join("")}</div><button class="btn" id="mXls">Unduh Excel</button></div><div id="mBody" style="padding-top:14px"></div>`, (el) => {
     el.closest(".modal-card").style.maxWidth = "1100px";
+    $("#mXls").onclick = unduh;
     $$("#mTabs button").forEach((b) => (b.onclick = () => { $$("#mTabs button").forEach((x) => x.classList.toggle("on", x === b)); pasang(b.dataset.t); }));
     pasang(awal);
   });
@@ -929,6 +947,18 @@ VIEWS.care = async () => {
     const benefit = mcList.filter((m) => m.jenis !== "KLAIM").reduce((a, m) => a + Number(m.nilai || 0), 0);
     const saldo = danaMasuk - klaim - benefit;
     const nFaktur = (a) => new Set(a.map((m) => m.cabang + "|" + m.no_faktur)).size;
+    // faktur MC yang tidak dihitung (kemungkinan salah input), dipisah untuk dashboard
+    const salahRows = mcSemua.filter((m) => !sahMC(m));
+    const salahF = [...new Set(salahRows.map((m) => m.cabang + "|" + m.no_faktur))];
+    const salahCab = (() => {
+      const C = {};
+      salahRows.forEach((m) => {
+        const x = (C[m.cabang] ||= { cabang: m.cabang, f: new Set(), nilai: 0, um: new Set(), format: new Set() });
+        x.f.add(m.no_faktur); x.nilai += Number(m.nilai || 0); if (m.uang_masuk) x.um.add(m.uang_masuk);
+        if (!/^MC\d*-MF[\s.\-]/i.test(m.no_faktur || "")) x.format.add(m.no_faktur);
+      });
+      return Object.values(C).map((x) => ({ ...x, n: x.f.size })).sort((a, b) => b.n - a.n);
+    })();
     // pencapaian per cabang (mengikuti filter tanggal & pencarian); semua cabang tampil termasuk yang nol
     const perCabang = (() => {
       const P = {}, idDariHub = {};
@@ -958,11 +988,19 @@ VIEWS.care = async () => {
     $("#view").innerHTML = `
     <div style="display:flex;align-items:center;gap:16px;margin-bottom:16px"><img src="logo-care.png" alt="MFlash CARE" style="height:72px;border-radius:12px"><div class="muted" style="line-height:1.4">Proteksi penjualan unit second, service HP &amp; laptop, dan service Galaxy Z Series</div></div>
     <div class="card saldo-care" style="background:#13285C;color:#fff;border-radius:16px;padding:18px 22px;margin-bottom:16px;display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;gap:16px;align-items:center">
-      <div><div style="font-size:13px;opacity:.8">Sisa saldo MFlash CARE</div><div style="font-size:30px;font-weight:800;color:${saldo < 0 ? "#FF8A80" : "#FFB15C"}">${rp(saldo)}</div><div style="font-size:12px;opacity:.75">kumulatif sejak awal program${isAdmin() && !S.fc ? "" : " · cabang ini"}</div>${mcSalah.length ? `<div style="font-size:12px;color:#FF8A80;margin-top:4px" title="${esc(mcSalah.join(", "))}">${mcSalah.length} faktur tidak dihitung (kemungkinan salah input): ${esc(mcSalah.slice(0, 3).join(", "))}${mcSalah.length > 3 ? "…" : ""}</div>` : ""}</div>
+      <div><div style="font-size:13px;opacity:.8">Sisa saldo MFlash CARE</div><div style="font-size:30px;font-weight:800;color:${saldo < 0 ? "#FF8A80" : "#FFB15C"}">${rp(saldo)}</div><div style="font-size:12px;opacity:.75">kumulatif sejak awal program${isAdmin() && !S.fc ? "" : " · cabang ini"}</div>${salahF.length ? `<div class="salah-klik" style="font-size:12px;color:#FF8A80;margin-top:4px;cursor:pointer;text-decoration:underline">${salahF.length} faktur tidak dihitung (kemungkinan salah input) · lihat rincian ›</div>` : ""}</div>
       <div class="rk-klik" data-k="dana" style="cursor:pointer" title="Klik untuk melihat daftar faktur"><div style="font-size:13px;opacity:.8">Dana masuk (Jasa QC)</div><div style="font-size:20px;font-weight:700">${rp(danaMasuk)}</div><div style="font-size:12px;color:#FFB15C;text-decoration:underline">${(semuaQC || []).length} faktur · lihat rincian ›</div></div>
       <div class="mc-klik" data-t="klaim" style="cursor:pointer" title="Klik untuk melihat daftar faktur klaim"><div style="font-size:13px;opacity:.8">Klaim (MC-MF + uang masuk MFlash CARE)</div><div style="font-size:20px;font-weight:700">− ${rp(klaim)}</div><div style="font-size:12px;color:#FFB15C;text-decoration:underline">${nFaktur(mcList.filter((m) => m.jenis === "KLAIM"))} faktur · lihat rincian ›</div></div>
       <div class="mc-klik" data-t="benefit" style="cursor:pointer" title="Klik untuk melihat daftar faktur benefit"><div style="font-size:13px;opacity:.8">Benefit (MC-MF + uang masuk MFlash CARE)</div><div style="font-size:20px;font-weight:700">− ${rp(benefit)}</div><div style="font-size:12px;color:#FFB15C;text-decoration:underline">${nFaktur(mcList.filter((m) => m.jenis !== "KLAIM"))} faktur · lihat rincian ›</div></div>
     </div>
+    ${salahF.length ? `<div class="card" style="margin-bottom:16px;border:2px solid #E57373">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px"><h3 style="margin:0;color:#C62828">Faktur MC tidak dihitung · kemungkinan salah input</h3><span class="spacer"></span>
+        <button class="btn" id="salahLihat">Lihat rincian</button><button class="btn" id="salahXls">Unduh Excel</button></div>
+      <p class="muted" style="margin:0 0 8px"><b style="color:#C62828">${salahF.length} faktur · ${rp(salahRows.reduce((a, m) => a + Number(m.nilai || 0), 0))}</b> tidak dipotong dari saldo karena nomor faktur tidak berawalan MC atau "Uang Masuk Melalui" bukan MFlash CARE. Setelah cabang mengoreksi di Accurate, faktur otomatis terhitung pada tarikan berikutnya.</p>
+      <div class="tbl-wrap"><table><thead><tr><th>Cabang</th><th class="num">Faktur</th><th class="num">Nilai</th><th>Uang masuk yang dipilih</th><th>Format nomor salah</th></tr></thead><tbody>
+      ${salahCab.map((x, i) => `<tr class="salah-cab" data-i="${i}" style="cursor:pointer"><td><b style="color:var(--brand)">${esc(x.cabang)}</b></td><td class="num">${x.n}</td><td class="num">${rp(x.nilai)}</td><td>${[...x.um].map(esc).join(", ") || "–"}</td><td>${x.format.size ? `<span style="color:#C62828">${x.format.size} faktur</span> <small>${esc([...x.format].slice(0, 3).join(", "))}${x.format.size > 3 ? "…" : ""}</small>` : "–"}</td></tr>`).join("")}
+      </tbody></table></div><small class="muted">Klik nama cabang untuk melihat faktur cabang tersebut.</small>
+    </div>` : ""}
     <div class="card" style="margin-bottom:16px">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px"><h3 style="margin:0">Aturan lama vs aturan baru</h3>
         <span class="spacer"></span>
@@ -1026,6 +1064,18 @@ VIEWS.care = async () => {
       z: ["Jasa QC Service Z Series", list.filter((r) => r.skema === "Z SERIES")],
       svc: ["Jasa QC CARE Service HP & Laptop", list.filter((r) => r.skema === "CARE SERVICE")],
     };
+    const bukaSalah = (rowsS, jud) => daftarMC("salah", mcList, rowsS, semuaQC || [], jud);
+    $$(".salah-klik").forEach((d) => (d.onclick = () => bukaSalah(salahRows, "Faktur MC tidak dihitung (kemungkinan salah input)")));
+    if ($("#salahLihat")) $("#salahLihat").onclick = () => bukaSalah(salahRows, "Faktur MC tidak dihitung (kemungkinan salah input)");
+    if ($("#salahXls")) $("#salahXls").onclick = () => {
+      const asal = {}; (semuaQC || []).forEach((r) => { (asal[String(r.no_faktur).trim().toUpperCase()] ||= []).push(r); });
+      unduhExcel("MFlash_CARE_Faktur_Tidak_Dihitung.xlsx", [
+        { nama: "Per Cabang", kolom: ["CABANG", "JUMLAH FAKTUR", "NILAI", "UANG MASUK YANG DIPILIH", "FORMAT NOMOR SALAH"], baris: salahCab.map((x) => [x.cabang, x.n, x.nilai, [...x.um].join(", "), [...x.format].join(", ")]) },
+        { nama: "Rincian", kolom: ["CABANG", "NO FAKTUR MC", "TANGGAL", "JENIS", "NAMA PRODUK", "QTY", "NILAI", "UANG MASUK", "ATAS FAKTUR", "CABANG FAKTUR ASAL", "JASA QC FAKTUR ASAL", "ALASAN"],
+          baris: salahRows.map((m) => { const c = asal[String(m.ref_faktur || "").trim().toUpperCase()] || []; const a = c.find((r) => r.cabang === m.cabang) || c[0]; return [m.cabang, m.no_faktur, m.tgl, m.jenis === "KLAIM" ? "Klaim" : BENEFIT_LBL[m.jenis] || m.jenis, m.nama, Number(m.qty || 0), Number(m.nilai || 0), m.uang_masuk || "(kosong)", m.ref_faktur, a ? a.cabang : "TIDAK DITEMUKAN", a ? Number(a.harga_jasa_qc || 0) : "", alasanMC(m).join("; ")]; }) },
+      ]);
+    };
+    $$(".salah-cab").forEach((tr) => (tr.onclick = () => { const x = salahCab[+tr.dataset.i]; bukaSalah(salahRows.filter((m) => m.cabang === x.cabang), `Faktur MC tidak dihitung – ${x.cabang}`); }));
     $$("#cAturan button, .atr-klik").forEach((b) => (b.onclick = () => { st.aturan = b.dataset.a; draw(); }));
     $$(".rk-klik").forEach((d) => (d.onclick = () => daftarRekap(...REKAP[d.dataset.k], d.dataset.k === "nilai" ? "total_faktur" : "harga_jasa_qc")));
     $$(".cab-klik").forEach((d) => (d.onclick = () => { const x = perCabang[+d.dataset.ix]; daftarRekap(`Faktur MFlash CARE cabang ${x.nama}`, list.filter((r) => (r.cabang_id ? "id" + r.cabang_id : "n" + String(r.cabang).toUpperCase()) === x.k), "harga_jasa_qc"); }));
