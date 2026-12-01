@@ -904,7 +904,7 @@ function daftarMC(awal, mcSah, mcSalah, semuaQC, judul) {
 }
 
 VIEWS.care = async () => {
-  const st = { dari: bulanIni(), sampai: today(), cari: "", aturan: "semua" };
+  const st = { dari: bulanIni(), sampai: today(), cari: "", aturan: "semua", awal: true, info: "" };
   const isi = (v, f) => (v === null || v === undefined || v === "" ? "–" : f ? f(v) : esc(v));
   const hariIni = today();
   const sisa = (d) => d ? Math.round((new Date(d) - new Date(hariIni)) / 86400000) : null;
@@ -924,7 +924,15 @@ VIEWS.care = async () => {
     ? `<span style="color:#C62828;font-weight:700" title="${esc(r.sn_catatan || "SN/IMEI salah")}">${r.sn_imei ? esc(r.sn_imei) : "(kosong)"}</span>`
     : isi(r.sn_imei);
   async function draw() {
-    const rows = await ambilSemua(() => q("mflash_care").gte("tgl", st.dari).lte("tgl", st.sampai).order("tgl", { ascending: false }).order("no_faktur"));
+    let rows = await ambilSemua(() => q("mflash_care").gte("tgl", st.dari).lte("tgl", st.sampai).order("tgl", { ascending: false }).order("no_faktur"));
+    // awal bulan: data bulan berjalan belum masuk dari Data Hub → tampilkan bulan lalu dulu
+    if (st.awal && !rows.length) {
+      const d = new Date(bulanIni() + "T00:00:00Z"); d.setUTCDate(0);
+      st.sampai = d.toISOString().slice(0, 10); st.dari = st.sampai.slice(0, 7) + "-01";
+      st.info = `Data bulan ini belum masuk dari Data Hub, jadi yang ditampilkan bulan lalu (${tgl(st.dari)} – ${tgl(st.sampai)}). Ubah tanggal di bawah untuk melihat periode lain.`;
+      rows = await ambilSemua(() => q("mflash_care").gte("tgl", st.dari).lte("tgl", st.sampai).order("tgl", { ascending: false }).order("no_faktur"));
+    }
+    st.awal = false;
     const k = st.cari.trim().toUpperCase();
     const listCari = k ? rows.filter((r) => [r.no_faktur, r.cabang, r.nama_pelanggan, r.nama_produk, r.sn_imei].some((v) => String(v || "").toUpperCase().includes(k))) : rows;
     const isBaru = (r) => r.aturan === "BARU";
@@ -993,6 +1001,7 @@ VIEWS.care = async () => {
     const maxQC = Math.max(1, ...perCabang.map((x) => x.total));
     const log = isAdmin() ? (await sb.from("log_tarik_hub").select("*").order("waktu", { ascending: false }).limit(1)).data?.[0] : null;
     $("#view").innerHTML = `
+    ${st.info ? `<div class="card" style="margin-bottom:12px;background:#FFF4E8;border:1px solid #F7891A;padding:10px 14px">ℹ️ ${esc(st.info)}</div>` : ""}
     <div style="display:flex;align-items:center;gap:16px;margin-bottom:16px"><img src="logo-care.png" alt="MFlash CARE" style="height:72px;border-radius:12px"><div class="muted" style="line-height:1.4">Proteksi penjualan unit second, service HP &amp; laptop, dan service Galaxy Z Series</div></div>
     <div class="card saldo-care" style="background:#13285C;color:#fff;border-radius:16px;padding:18px 22px;margin-bottom:16px;display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;gap:16px;align-items:center">
       <div><div style="font-size:13px;opacity:.8">Sisa saldo MFlash CARE</div><div style="font-size:30px;font-weight:800;color:${saldo < 0 ? "#FF8A80" : "#FFB15C"}">${rp(saldo)}</div><div style="font-size:12px;opacity:.75">kumulatif sejak awal program${isAdmin() && !S.fc ? "" : " · cabang ini"}</div>${salahF.length ? `<div class="salah-klik" style="font-size:12px;color:#FF8A80;margin-top:4px;cursor:pointer;text-decoration:underline">${salahF.length} faktur tidak dihitung (kemungkinan salah input) · lihat rincian ›</div>` : ""}</div>
@@ -1087,8 +1096,8 @@ VIEWS.care = async () => {
     $$(".rk-klik").forEach((d) => (d.onclick = () => daftarRekap(...REKAP[d.dataset.k], d.dataset.k === "nilai" ? "total_faktur" : "harga_jasa_qc")));
     $$(".cab-klik").forEach((d) => (d.onclick = () => { const x = perCabang[+d.dataset.ix]; daftarRekap(`Faktur MFlash CARE cabang ${x.nama}`, list.filter((r) => (r.cabang_id ? "id" + r.cabang_id : "n" + String(r.cabang).toUpperCase()) === x.k), "harga_jasa_qc"); }));
     $$(".mc-klik").forEach((d) => (d.onclick = () => daftarMC(d.dataset.t, mcList, mcSemua.filter((m) => !sahMC(m)), semuaQC || [])));
-    $("#cDari").onchange = (e) => { st.dari = e.target.value; draw(); };
-    $("#cSampai").onchange = (e) => { st.sampai = e.target.value; draw(); };
+    $("#cDari").onchange = (e) => { st.dari = e.target.value; st.info = ""; draw(); };
+    $("#cSampai").onchange = (e) => { st.sampai = e.target.value; st.info = ""; draw(); };
     $("#cCari").onchange = (e) => { st.cari = e.target.value; draw(); };
     $("#cCsv").onclick = () => {
       unduhExcel(`MFlash_CARE_${st.dari}_sd_${st.sampai}.xlsx`, [
