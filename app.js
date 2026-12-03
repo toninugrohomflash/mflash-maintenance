@@ -1202,26 +1202,28 @@ VIEWS.accurate = async () => {
     const nBulan = st.bulan === "semua" ? Math.max(1, bulanAda.length) : 1;
     const sum = (A, f) => A.reduce((a, r) => a + Number(r[f] || 0), 0);
     const korp = (A) => new Set(A.filter((r) => r.korporat).map(kunciKorp)).size;
+    // untuk pencapaian: dihitung per bulan lalu dijumlah (corporate yang dimaintenance 2 bulan = 2), agar sebanding dengan target per bulan
+    const korpBln = (A) => [...new Set(A.map((r) => String(r.tgl).slice(0, 7)))].reduce((t, b) => t + korp(A.filter((r) => String(r.tgl).slice(0, 7) === b)), 0);
     const omzet = sum(L, "nilai"), gp = sum(L, "laba"), modal = sum(L, "modal");
     // per bulan
     const perBln = bulanAda.map((b) => { const A = all.filter((r) => String(r.tgl).slice(0, 7) === b); return { b, n: A.length, omzet: sum(A, "nilai"), gp: sum(A, "laba"), korp: korp(A) }; });
     // per sales
     const grp = (A, kf) => { const G = {}; A.forEach((r) => { (G[kf(r)] ||= []).push(r); }); return G; };
     const perSales = Object.entries(grp(L, (r) => (r.sales && r.sales !== "N/A" ? r.sales.trim().toUpperCase() : "(TANPA SALES)"))).map(([nm, A]) => {
-      const kr = korp(A), tg = TARGET_KORPORAT * nBulan;
+      const kr = korpBln(A), tg = TARGET_KORPORAT * nBulan;
       return { nm, cab: [...new Set(A.map((r) => r.cabang))].join(", "), n: A.length, omzet: sum(A, "nilai"), gp: sum(A, "laba"), korp: kr, target: tg, pct: (kr / tg) * 100, A };
     }).sort((a, b) => b.gp - a.gp);
     // per cabang (semua cabang tampil)
     const C = {};
     if (isAdmin() && !S.fc) S.cabang.forEach((c) => (C["id" + c.id] = { nm: c.nama, A: [] }));
     L.forEach((r) => { const key = r.cabang_id ? "id" + r.cabang_id : "n" + r.cabang; (C[key] ||= { nm: r.cabang_id ? cabangNama(r.cabang_id) : r.cabang, A: [] }).A.push(r); });
-    const perCab = Object.values(C).map((x) => ({ nm: x.nm, n: x.A.length, omzet: sum(x.A, "nilai"), gp: sum(x.A, "laba"), korp: korp(x.A), sales: new Set(x.A.map((r) => r.sales)).size, A: x.A })).sort((a, b) => b.gp - a.gp || a.nm.localeCompare(b.nm));
+    const perCab = Object.values(C).map((x) => ({ nm: x.nm, n: x.A.length, omzet: sum(x.A, "nilai"), gp: sum(x.A, "laba"), korp: korpBln(x.A), sales: new Set(x.A.map((r) => r.sales)).size, A: x.A })).sort((a, b) => b.gp - a.gp || a.nm.localeCompare(b.nm));
     const blnNm = (b) => BULAN_P[+b.slice(5, 7) - 1] + " " + b.slice(0, 4);
     const kartu = (lbl, val, sub, klik) => `<div class="kpi ${klik ? "ac-klik" : ""}" ${klik ? `data-k="${klik}" style="cursor:pointer"` : ""}><div class="lbl">${lbl}${klik ? ' <span style="color:var(--brand)">›</span>' : ""}</div><div class="val">${val}</div><div class="sub">${sub}</div></div>`;
     const tabel = {
       sales: `<div class="tbl-wrap"><table><thead><tr><th>#</th><th>Sales</th><th>Cabang</th><th class="num">Faktur</th><th class="num">Omzet</th><th class="num">Gross profit</th><th class="num">Corporate termaintenance</th><th class="num">Target</th><th class="num">Pencapaian</th></tr></thead><tbody>
         ${perSales.map((x, i) => `<tr class="ac-sales" data-i="${i}" style="cursor:pointer"><td>${i + 1}</td><td><b style="color:var(--brand)">${esc(x.nm)}</b></td><td><small>${esc(x.cab)}</small></td><td class="num">${x.n}</td><td class="num">${rp(x.omzet)}</td><td class="num"><b>${rp(x.gp)}</b></td><td class="num">${x.korp}</td><td class="num">${x.target}</td><td class="num"><b style="color:${warnaPct(x.pct)}">${x.pct.toLocaleString("id-ID", { maximumFractionDigits: 0 })}%</b></td></tr>`).join("") || '<tr><td colspan="9" class="muted">Belum ada data.</td></tr>'}
-        </tbody></table></div><small class="muted">Target ${TARGET_KORPORAT} corporate termaintenance per sales per bulan${nBulan > 1 ? ` × ${nBulan} bulan` : ""}. Corporate termaintenance = jumlah pelanggan corporate yang <b>berbeda</b> (satu corporate dengan beberapa faktur dihitung 1). Warna: hijau &gt; 100%, kuning 85–100%, merah &lt; 85%.</small>`,
+        </tbody></table></div><small class="muted">Target ${TARGET_KORPORAT} corporate termaintenance per sales per bulan${nBulan > 1 ? ` × ${nBulan} bulan` : ""}. Corporate termaintenance = jumlah pelanggan corporate yang <b>berbeda</b> per bulan (satu corporate dengan beberapa faktur di bulan yang sama dihitung 1)${nBulan > 1 ? ", lalu dijumlah antarbulan" : ""}. Warna: hijau &gt; 100%, kuning 85–100%, merah &lt; 85%.</small>`,
       cabang: `<div class="tbl-wrap"><table><thead><tr><th>#</th><th>Cabang</th><th class="num">Faktur</th><th class="num">Sales aktif</th><th class="num">Omzet</th><th class="num">Gross profit</th><th style="min-width:130px">Kontribusi GP</th><th class="num">Corporate termaintenance</th></tr></thead><tbody>
         ${perCab.map((x, i) => `<tr class="ac-cab" data-i="${i}" style="cursor:pointer;${x.n ? "" : "color:var(--ink-2)"}"><td>${i + 1}</td><td><b style="color:var(--brand)">${esc(x.nm)}</b></td><td class="num">${x.n}</td><td class="num">${x.n ? x.sales : 0}</td><td class="num">${rp(x.omzet)}</td><td class="num"><b>${rp(x.gp)}</b></td><td><div style="display:flex;align-items:center;gap:6px"><div style="flex:1;height:8px;background:#E8EEF8;border-radius:4px;overflow:hidden"><div style="width:${gp ? Math.max(0, (x.gp / gp) * 100) : 0}%;height:100%;background:#F7891A"></div></div><small>${gp ? ((x.gp / gp) * 100).toLocaleString("id-ID", { maximumFractionDigits: 1 }) : 0}%</small></div></td><td class="num">${x.korp}</td></tr>`).join("")}
         </tbody></table></div>`,
