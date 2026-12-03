@@ -132,7 +132,7 @@ async function kirimWA(jenis, r) {
 /* ---------- navigasi ---------- */
 const ROUTES = [
   ["dashboard", "Dashboard"], ["pengingat", "Pengingat"], ["akad", "Akad"], ["tagihan", "Tagihan"],
-  ["kunjungan", "Kunjungan"], ["benefit", "Benefit"], ["pelanggan", "Pelanggan"], ["care", "MFlash CARE"], ["pengaturan", "Pengaturan", true],
+  ["kunjungan", "Kunjungan"], ["benefit", "Benefit"], ["pelanggan", "Pelanggan"], ["care", "MFlash CARE"], ["accurate", "Dashboard Accurate"], ["pengaturan", "Pengaturan", true],
 ];
 function renderNav(active, count) {
   $("#nav").innerHTML = ROUTES.filter((r) => !r[2] || isAdmin())
@@ -1186,6 +1186,118 @@ VIEWS.care = async () => {
   }
   await draw();
 };
+
+/* ---------- Dashboard Accurate: pilar Service & Maintenance Corporate (Data Hub, tarik 05.00 WIB) ---------- */
+const TARGET_KORPORAT = 9; // target corporate termaintenance per sales per bulan
+const warnaPct = (p) => p > 100 ? "#2E7D32" : p >= 85 ? "#B7791F" : "#C62828";
+const kunciKorp = (r) => (r.pelanggan_id ? "id:" + r.pelanggan_id : "nm:" + String(r.pelanggan || r.no_faktur).trim().toUpperCase());
+VIEWS.accurate = async () => {
+  const st = { bulan: "semua", cari: "", tab: "sales" };
+  const all = await ambilSemua(() => q("mcorp_faktur").order("tgl", { ascending: false }).order("no_faktur"));
+  const bulanAda = [...new Set(all.map((r) => String(r.tgl).slice(0, 7)))].sort();
+  const draw = () => {
+    const L0 = st.bulan === "semua" ? all : all.filter((r) => String(r.tgl).slice(0, 7) === st.bulan);
+    const k = st.cari.trim().toUpperCase();
+    const L = k ? L0.filter((r) => [r.no_faktur, r.cabang, r.pelanggan, r.sales, r.kategori].some((v) => String(v || "").toUpperCase().includes(k))) : L0;
+    const nBulan = st.bulan === "semua" ? Math.max(1, bulanAda.length) : 1;
+    const sum = (A, f) => A.reduce((a, r) => a + Number(r[f] || 0), 0);
+    const korp = (A) => new Set(A.filter((r) => r.korporat).map(kunciKorp)).size;
+    const omzet = sum(L, "nilai"), gp = sum(L, "laba"), modal = sum(L, "modal");
+    // per bulan
+    const perBln = bulanAda.map((b) => { const A = all.filter((r) => String(r.tgl).slice(0, 7) === b); return { b, n: A.length, omzet: sum(A, "nilai"), gp: sum(A, "laba"), korp: korp(A) }; });
+    // per sales
+    const grp = (A, kf) => { const G = {}; A.forEach((r) => { (G[kf(r)] ||= []).push(r); }); return G; };
+    const perSales = Object.entries(grp(L, (r) => (r.sales && r.sales !== "N/A" ? r.sales.trim().toUpperCase() : "(TANPA SALES)"))).map(([nm, A]) => {
+      const kr = korp(A), tg = TARGET_KORPORAT * nBulan;
+      return { nm, cab: [...new Set(A.map((r) => r.cabang))].join(", "), n: A.length, omzet: sum(A, "nilai"), gp: sum(A, "laba"), korp: kr, target: tg, pct: (kr / tg) * 100, A };
+    }).sort((a, b) => b.gp - a.gp);
+    // per cabang (semua cabang tampil)
+    const C = {};
+    if (isAdmin() && !S.fc) S.cabang.forEach((c) => (C["id" + c.id] = { nm: c.nama, A: [] }));
+    L.forEach((r) => { const key = r.cabang_id ? "id" + r.cabang_id : "n" + r.cabang; (C[key] ||= { nm: r.cabang_id ? cabangNama(r.cabang_id) : r.cabang, A: [] }).A.push(r); });
+    const perCab = Object.values(C).map((x) => ({ nm: x.nm, n: x.A.length, omzet: sum(x.A, "nilai"), gp: sum(x.A, "laba"), korp: korp(x.A), sales: new Set(x.A.map((r) => r.sales)).size, A: x.A })).sort((a, b) => b.gp - a.gp || a.nm.localeCompare(b.nm));
+    const blnNm = (b) => BULAN_P[+b.slice(5, 7) - 1] + " " + b.slice(0, 4);
+    const kartu = (lbl, val, sub, klik) => `<div class="kpi ${klik ? "ac-klik" : ""}" ${klik ? `data-k="${klik}" style="cursor:pointer"` : ""}><div class="lbl">${lbl}${klik ? ' <span style="color:var(--brand)">›</span>' : ""}</div><div class="val">${val}</div><div class="sub">${sub}</div></div>`;
+    const tabel = {
+      sales: `<div class="tbl-wrap"><table><thead><tr><th>#</th><th>Sales</th><th>Cabang</th><th class="num">Faktur</th><th class="num">Omzet</th><th class="num">Gross profit</th><th class="num">Corporate termaintenance</th><th class="num">Target</th><th class="num">Pencapaian</th></tr></thead><tbody>
+        ${perSales.map((x, i) => `<tr class="ac-sales" data-i="${i}" style="cursor:pointer"><td>${i + 1}</td><td><b style="color:var(--brand)">${esc(x.nm)}</b></td><td><small>${esc(x.cab)}</small></td><td class="num">${x.n}</td><td class="num">${rp(x.omzet)}</td><td class="num"><b>${rp(x.gp)}</b></td><td class="num">${x.korp}</td><td class="num">${x.target}</td><td class="num"><b style="color:${warnaPct(x.pct)}">${x.pct.toLocaleString("id-ID", { maximumFractionDigits: 0 })}%</b></td></tr>`).join("") || '<tr><td colspan="9" class="muted">Belum ada data.</td></tr>'}
+        </tbody></table></div><small class="muted">Target ${TARGET_KORPORAT} corporate termaintenance per sales per bulan${nBulan > 1 ? ` × ${nBulan} bulan` : ""}. Corporate termaintenance = jumlah pelanggan corporate yang <b>berbeda</b> (satu corporate dengan beberapa faktur dihitung 1). Warna: hijau &gt; 100%, kuning 85–100%, merah &lt; 85%.</small>`,
+      cabang: `<div class="tbl-wrap"><table><thead><tr><th>#</th><th>Cabang</th><th class="num">Faktur</th><th class="num">Sales aktif</th><th class="num">Omzet</th><th class="num">Gross profit</th><th style="min-width:130px">Kontribusi GP</th><th class="num">Corporate termaintenance</th></tr></thead><tbody>
+        ${perCab.map((x, i) => `<tr class="ac-cab" data-i="${i}" style="cursor:pointer;${x.n ? "" : "color:var(--ink-2)"}"><td>${i + 1}</td><td><b style="color:var(--brand)">${esc(x.nm)}</b></td><td class="num">${x.n}</td><td class="num">${x.n ? x.sales : 0}</td><td class="num">${rp(x.omzet)}</td><td class="num"><b>${rp(x.gp)}</b></td><td><div style="display:flex;align-items:center;gap:6px"><div style="flex:1;height:8px;background:#E8EEF8;border-radius:4px;overflow:hidden"><div style="width:${gp ? Math.max(0, (x.gp / gp) * 100) : 0}%;height:100%;background:#F7891A"></div></div><small>${gp ? ((x.gp / gp) * 100).toLocaleString("id-ID", { maximumFractionDigits: 1 }) : 0}%</small></div></td><td class="num">${x.korp}</td></tr>`).join("")}
+        </tbody></table></div>`,
+      faktur: `<div class="tbl-wrap" style="max-height:70vh;overflow:auto"><table class="tbl-klik"><thead><tr><th>Cabang</th><th>No. faktur</th><th>Tgl</th><th>Pelanggan</th><th>Kategori</th><th>Sales</th><th class="num">Omzet</th><th class="num">Modal</th><th class="num">Gross profit</th></tr></thead><tbody>
+        ${L.map((r, i) => `<tr class="ac-fak" data-i="${i}" style="cursor:pointer"><td>${esc(r.cabang)}</td><td><b style="color:var(--brand)">${esc(r.no_faktur)}</b></td><td>${tgl(r.tgl)}</td><td>${esc(r.pelanggan || "–")}${r.korporat ? ' <span class="badge" style="background:#E8EEF8;color:#13285C">Corporate</span>' : ""}<small>${esc(r.kat_pelanggan || "")}</small></td><td>${esc(r.kategori || "–")}</td><td>${esc(r.sales || "–")}</td><td class="num">${rp(r.nilai)}</td><td class="num">${rp(r.modal)}</td><td class="num"><b>${rp(r.laba)}</b></td></tr>`).join("")}
+        </tbody></table></div>`,
+    };
+    $("#view").innerHTML = `
+      <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:4px"><h2 style="margin:0">Pilar Service &amp; Maintenance Corporate</h2><span class="muted">sumber: Data Hub (Accurate) · diperbarui otomatis setiap 05.00 WIB</span></div>
+      <div class="toolbar" style="margin:10px 0 14px">
+        <label>Periode <select id="acBln"><option value="semua">Semua (${bulanAda.length ? blnNm(bulanAda[0]) + " – " + blnNm(bulanAda[bulanAda.length - 1]) : "-"})</option>${bulanAda.map((b) => `<option value="${b}" ${st.bulan === b ? "selected" : ""}>${blnNm(b)}</option>`).join("")}</select></label>
+        <input type="search" id="acCari" placeholder="Cari faktur, pelanggan, sales, cabang…" value="${esc(st.cari)}" style="flex:1">
+        <button class="btn" id="acXls">Unduh Excel</button>
+      </div>
+      <div class="kpis">
+        ${kartu("Gross profit", rp(gp), `margin ${omzet ? ((gp / omzet) * 100).toLocaleString("id-ID", { maximumFractionDigits: 1 }) : 0}% dari omzet`, "faktur")}
+        ${kartu("Omzet", rp(omzet), `modal / harga beli ${rp(modal)}`, "faktur")}
+        ${kartu("Corporate termaintenance", korp(L), `pelanggan corporate berbeda · dari ${new Set(L.map(kunciKorp)).size} pelanggan`, "korp")}
+        ${kartu("Faktur", L.length, `${new Set(L.map((r) => r.sales)).size} sales · ${new Set(L.map((r) => r.cabang)).size} cabang`, "faktur")}
+      </div>
+      <div class="card" style="margin:16px 0"><h3 style="margin:0 0 8px">Per bulan</h3><div class="tbl-wrap"><table><thead><tr><th>Bulan</th><th class="num">Faktur</th><th class="num">Omzet</th><th class="num">Gross profit</th><th class="num">Corporate termaintenance</th></tr></thead><tbody>
+        ${perBln.map((x) => `<tr class="ac-bln" data-b="${x.b}" style="cursor:pointer;${st.bulan === x.b ? "background:#FFF4E8" : ""}"><td><b style="color:var(--brand)">${blnNm(x.b)}</b></td><td class="num">${x.n}</td><td class="num">${rp(x.omzet)}</td><td class="num"><b>${rp(x.gp)}</b></td><td class="num">${x.korp}</td></tr>`).join("")}
+      </tbody></table></div></div>
+      <div class="card"><div class="tabs" id="acTabs">${[["sales", "Pencapaian sales"], ["cabang", "Pencapaian cabang"], ["faktur", `Daftar faktur (${L.length})`]].map(([t, l]) => `<button data-t="${t}" class="${st.tab === t ? "on" : ""}">${l}</button>`).join("")}</div>
+        <div style="padding-top:12px">${tabel[st.tab]}</div></div>`;
+    $("#acBln").onchange = (e) => { st.bulan = e.target.value; draw(); };
+    $("#acCari").onchange = (e) => { st.cari = e.target.value; draw(); };
+    $$("#acTabs button").forEach((b) => (b.onclick = () => { st.tab = b.dataset.t; draw(); }));
+    $$(".ac-bln").forEach((tr) => (tr.onclick = () => { st.bulan = st.bulan === tr.dataset.b ? "semua" : tr.dataset.b; draw(); }));
+    $$(".ac-fak").forEach((tr) => (tr.onclick = () => detailMcorp(L[+tr.dataset.i])));
+    $$(".ac-sales").forEach((tr) => (tr.onclick = () => { const x = perSales[+tr.dataset.i]; daftarMcorp(`Sales: ${x.nm}`, x.A); }));
+    $$(".ac-cab").forEach((tr) => (tr.onclick = () => { const x = perCab[+tr.dataset.i]; if (x.n) daftarMcorp(`Cabang: ${x.nm}`, x.A); }));
+    $$(".ac-klik").forEach((d) => (d.onclick = () => d.dataset.k === "korp" ? daftarKorporat(L) : daftarMcorp("Faktur Service & Maintenance Corporate", L)));
+    $("#acXls").onclick = () => unduhExcel(`Dashboard_Accurate_Maintenance_Corporate_${st.bulan}.xlsx`, [
+      { nama: "Pencapaian Sales", kolom: ["SALES", "CABANG", "FAKTUR", "OMZET", "GROSS PROFIT", "CORPORATE TERMAINTENANCE", "TARGET", "PENCAPAIAN %"], baris: perSales.map((x) => [x.nm, x.cab, x.n, x.omzet, x.gp, x.korp, x.target, Math.round(x.pct)]) },
+      { nama: "Pencapaian Cabang", kolom: ["CABANG", "FAKTUR", "SALES AKTIF", "OMZET", "GROSS PROFIT", "CORPORATE TERMAINTENANCE"], baris: perCab.map((x) => [x.nm, x.n, x.n ? x.sales : 0, x.omzet, x.gp, x.korp]) },
+      { nama: "Per Bulan", kolom: ["BULAN", "FAKTUR", "OMZET", "GROSS PROFIT", "CORPORATE TERMAINTENANCE"], baris: perBln.map((x) => [blnNm(x.b), x.n, x.omzet, x.gp, x.korp]) },
+      { nama: "Faktur", kolom: ["CABANG", "NO FAKTUR", "TANGGAL", "PELANGGAN", "KATEGORI PELANGGAN", "CORPORATE", "PILAR", "KATEGORI PENJUALAN", "SALES", "TEKNISI", "OMZET", "MODAL", "GROSS PROFIT"], baris: L.map((r) => [r.cabang, r.no_faktur, r.tgl, r.pelanggan, r.kat_pelanggan, r.korporat ? "Ya" : "Tidak", r.pilar, r.kategori, r.sales, r.teknisi, Number(r.nilai || 0), Number(r.modal || 0), Number(r.laba || 0)]) },
+    ]);
+  };
+  if (!all.length) { $("#view").innerHTML = `<div class="card"><h2 style="margin-top:0">Dashboard Accurate</h2><p class="muted">Data pilar Service &amp; Maintenance Corporate belum tertarik dari Data Hub. Tarikan otomatis berjalan setiap 05.00 WIB.</p></div>`; return; }
+  draw();
+};
+function daftarMcorp(judul, A) {
+  const sum = (f) => A.reduce((a, r) => a + Number(r[f] || 0), 0);
+  modal(judul, `<p class="muted" style="margin:0 0 8px">${A.length} faktur · omzet ${rp(sum("nilai"))} · gross profit <b>${rp(sum("laba"))}</b> · ${new Set(A.filter((r) => r.korporat).map(kunciKorp)).size} corporate. Klik baris untuk rincian barang.</p>
+    <div class="tbl-wrap" style="max-height:65vh;overflow:auto"><table class="tbl-klik"><thead><tr><th>Cabang</th><th>No. faktur</th><th>Tgl</th><th>Pelanggan</th><th>Sales</th><th class="num">Omzet</th><th class="num">Gross profit</th></tr></thead><tbody>
+    ${A.map((r, i) => `<tr data-i="${i}" style="cursor:pointer"><td>${esc(r.cabang)}</td><td><b style="color:var(--brand)">${esc(r.no_faktur)}</b></td><td>${tgl(r.tgl)}</td><td>${esc(r.pelanggan || "–")}${r.korporat ? ' <span class="badge" style="background:#E8EEF8;color:#13285C">Corporate</span>' : ""}</td><td>${esc(r.sales || "–")}</td><td class="num">${rp(r.nilai)}</td><td class="num"><b>${rp(r.laba)}</b></td></tr>`).join("")}
+    </tbody></table></div>`, (el) => {
+    el.closest(".modal-card").style.maxWidth = "1000px";
+    $$("tbody tr", el).forEach((tr) => (tr.onclick = () => detailMcorp(A[+tr.dataset.i], () => daftarMcorp(judul, A))));
+  });
+}
+function daftarKorporat(L) {
+  const G = {}; L.filter((r) => r.korporat).forEach((r) => { (G[kunciKorp(r)] ||= []).push(r); });
+  const rows = Object.values(G).map((A) => ({ nm: A[0].pelanggan || A[0].no_faktur, kp: A[0].kat_pelanggan, n: A.length, gp: A.reduce((a, r) => a + Number(r.laba || 0), 0), sales: [...new Set(A.map((r) => r.sales))].join(", "), cab: [...new Set(A.map((r) => r.cabang))].join(", "), A })).sort((a, b) => b.gp - a.gp);
+  modal(`Corporate termaintenance (${rows.length})`, `<div class="tbl-wrap" style="max-height:65vh;overflow:auto"><table class="tbl-klik"><thead><tr><th>#</th><th>Pelanggan corporate</th><th>Kategori pelanggan</th><th>Cabang</th><th>Sales</th><th class="num">Faktur</th><th class="num">Gross profit</th></tr></thead><tbody>
+    ${rows.map((x, i) => `<tr data-i="${i}" style="cursor:pointer"><td>${i + 1}</td><td><b style="color:var(--brand)">${esc(x.nm)}</b></td><td>${esc(x.kp || "–")}</td><td>${esc(x.cab)}</td><td><small>${esc(x.sales)}</small></td><td class="num">${x.n}</td><td class="num">${rp(x.gp)}</td></tr>`).join("")}
+    </tbody></table></div><small class="muted">Dihitung corporate bila kategori pelanggan CORPORATE, atau nama pelanggan berupa lembaga (PT, CV, yayasan, sekolah, koperasi, dinas, dll.).</small>`, (el) => {
+    el.closest(".modal-card").style.maxWidth = "1000px";
+    $$("tbody tr", el).forEach((tr) => (tr.onclick = () => { const x = rows[+tr.dataset.i]; daftarMcorp(x.nm, x.A); }));
+  });
+}
+async function detailMcorp(r, kembali) {
+  const kv = (rows) => `<table class="kvt">${rows.map(([k, x]) => `<tr><th>${k}</th><td>${x}</td></tr>`).join("")}</table>`;
+  const { data: B } = await sb.from("mcorp_baris").select("*").eq("cabang", r.cabang).eq("no_faktur", r.no_faktur).order("baris");
+  modal(`Faktur ${r.no_faktur}`, `${kembali ? '<button class="btn" id="mcBack" style="margin-bottom:10px">‹ Kembali</button>' : ""}
+    ${kv([["Cabang", esc(r.cabang)], ["Tanggal", tgl(r.tgl)], ["Pelanggan", esc(r.pelanggan || "–") + (r.korporat ? ' <span class="badge" style="background:#E8EEF8;color:#13285C">Corporate</span>' : "")], ["Kategori pelanggan", esc(r.kat_pelanggan || "–")], ["Pilar", esc(r.pilar || "–")], ["Kategori penjualan", esc(r.kategori || "–")], ["Sales", esc(r.sales || "–")], ["Teknisi", esc(r.teknisi || "–")], ["Omzet", rp(r.nilai)], ["Modal / harga beli", rp(r.modal)], ["Gross profit", `<b>${rp(r.laba)}</b>`]])}
+    <h4 style="margin:14px 0 6px">Rincian barang</h4>
+    <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Nama barang</th><th>Kategori</th><th class="num">Qty</th><th class="num">@Harga</th><th class="num">Diskon</th><th class="num">Total</th></tr></thead><tbody>
+    ${(B || []).map((b) => `<tr><td>${b.baris}</td><td>${esc(b.nama)}${b.sn ? `<small>SN: ${esc(b.sn)}</small>` : ""}</td><td>${esc(b.kategori_barang || "–")}</td><td class="num">${Number(b.qty || 0)}</td><td class="num">${rp(b.harga)}</td><td class="num">${b.diskon ? rp(b.diskon) : "–"}</td><td class="num">${rp(b.nilai)}</td></tr>`).join("") || '<tr><td colspan="7" class="muted">Rincian barang belum tersedia.</td></tr>'}
+    </tbody></table></div>`, (el) => {
+    el.closest(".modal-card").style.maxWidth = "860px";
+    if (kembali) $("#mcBack").onclick = kembali;
+  });
+}
 
 VIEWS.pengaturan = async () => {
   let tab = "paket";
